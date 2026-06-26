@@ -1,0 +1,298 @@
+pipeline:
+  name: Spring Boot Gradle Postgres CI CD
+  identifier: spring_boot_gradle_postgres_ci_cd
+  projectIdentifier: YOUR_PROJECT
+  orgIdentifier: YOUR_ORG
+  tags:
+    service: spring-boot
+    language: java21
+    build: gradle
+    datastore: postgres
+    migration: flyway
+    http_client: resttemplate
+    workflow_version: "1.3.0"
+  properties:
+    ci:
+      codebase:
+        connectorRef: account.github
+        repoName: YOUR_REPOSITORY
+        build: <+input>
+  variables:
+    - name: workflow_version
+      type: String
+      value: "1.3.0"
+    - name: service_name
+      type: String
+      value: spring-boot-service
+    - name: image_name
+      type: String
+      value: registry.example.com/platform/spring-boot-service
+    - name: java_version
+      type: String
+      value: "21"
+    - name: postgres_version
+      type: String
+      value: "16"
+    - name: postgres_database
+      type: String
+      value: app_test
+    - name: postgres_username
+      type: String
+      value: app
+    - name: sonar_project_key
+      type: String
+      value: spring-boot-service
+    - name: max_diagnostic_iterations
+      type: String
+      value: "2"
+  stages:
+    - stage:
+        name: Build Test Diagnose And Publish
+        identifier: build_test_diagnose_and_publish
+        type: CI
+        spec:
+          cloneCodebase: true
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          serviceDependencies:
+            - identifier: postgres
+              name: postgres
+              type: Service
+              spec:
+                connectorRef: account.dockerhub
+                image: postgres:<+pipeline.variables.postgres_version>
+                envVariables:
+                  POSTGRES_DB: <+pipeline.variables.postgres_database>
+                  POSTGRES_USER: <+pipeline.variables.postgres_username>
+                  POSTGRES_PASSWORD: <+secrets.getValue("postgres_test_password")>
+          execution:
+            steps:
+              - step:
+                  type: Run
+                  name: Print Workflow Version
+                  identifier: print_workflow_version
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: alpine:3.20
+                    shell: Sh
+                    command: |-
+                      echo "Harness workflow toolkit version: <+pipeline.variables.workflow_version>"
+                      echo "Correlation id: <+pipeline.executionId>"
+              - step:
+                  type: Run
+                  name: Wait For Postgres
+                  identifier: wait_for_postgres
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: postgres:<+pipeline.variables.postgres_version>
+                    shell: Sh
+                    command: |-
+                      until pg_isready \
+                        -h postgres \
+                        -p 5432 \
+                        -U <+pipeline.variables.postgres_username> \
+                        -d <+pipeline.variables.postgres_database>; do
+                        sleep 2
+                      done
+              - step:
+                  type: Run
+                  name: Gradle Wrapper Check
+                  identifier: gradle_wrapper_check
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    command: |-
+                      test -x ./gradlew
+                      test -f build.gradle -o -f build.gradle.kts
+                      test -f settings.gradle -o -f settings.gradle.kts
+                      ./gradlew --version
+              - step:
+                  type: Run
+                  name: Unit Tests
+                  identifier: unit_tests
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    command: ./gradlew --no-daemon clean test
+              - step:
+                  type: Run
+                  name: Spotless Check
+                  identifier: spotless_check
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    command: ./gradlew --no-daemon spotlessCheck
+              - step:
+                  type: Run
+                  name: Integration Tests
+                  identifier: integration_tests
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    envVariables:
+                      SPRING_PROFILES_ACTIVE: integration-test
+                      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/<+pipeline.variables.postgres_database>
+                      SPRING_DATASOURCE_USERNAME: <+pipeline.variables.postgres_username>
+                      SPRING_DATASOURCE_PASSWORD: <+secrets.getValue("postgres_test_password")>
+                      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info,prometheus
+                      MANAGEMENT_PROMETHEUS_METRICS_EXPORT_ENABLED: "true"
+                      CORRELATION_ID: <+pipeline.executionId>
+                    command: ./gradlew --no-daemon integrationTest
+              - step:
+                  type: Run
+                  name: JaCoCo Coverage
+                  identifier: jacoco_coverage
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    command: ./gradlew --no-daemon jacocoTestReport jacocoTestCoverageVerification
+              - step:
+                  type: Run
+                  name: SonarQube Analysis
+                  identifier: sonarqube_analysis
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    envVariables:
+                      SONAR_TOKEN: <+secrets.getValue("sonar_token")>
+                    command: |-
+                      ./gradlew --no-daemon sonarqube \
+                        -Dsonar.projectKey=<+pipeline.variables.sonar_project_key> \
+                        -Dsonar.login=$SONAR_TOKEN
+              - step:
+                  type: Run
+                  name: Workflow Diagnostics
+                  identifier: workflow_diagnostics
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    command: |-
+                      mkdir -p .harness-diagnostics
+                      {
+                        echo "workflow_version=<+pipeline.variables.workflow_version>"
+                        echo "pipeline_execution=<+pipeline.executionId>"
+                        echo "branch=<+codebase.branch>"
+                        echo "commit=<+codebase.commitSha>"
+                        test -x ./gradlew && echo "gradlew=present" || echo "gradlew=missing"
+                        test -f build.gradle -o -f build.gradle.kts && echo "gradle.build=present" || echo "gradle.build=missing"
+                        test -f settings.gradle -o -f settings.gradle.kts && echo "gradle.settings=present" || echo "gradle.settings=missing"
+                        test -f Dockerfile && echo "Dockerfile=present" || echo "Dockerfile=missing"
+                        test -d src/main/java && echo "src.main.java=present" || echo "src.main.java=missing"
+                        test -d src/test/java && echo "src.test.java=present" || echo "src.test.java=missing"
+                        find src/main/resources/db/migration -type f -name 'V*.sql' | head -1 >/dev/null 2>&1 && echo "flyway.migrations=present" || echo "flyway.migrations=missing"
+                      } | tee .harness-diagnostics/summary.properties
+                      if grep -q "=missing" .harness-diagnostics/summary.properties; then
+                        echo "Repository contract check failed. Review .harness-diagnostics/summary.properties."
+                        exit 1
+                      fi
+              - step:
+                  type: Run
+                  name: Diagnostic Retry Guidance
+                  identifier: diagnostic_retry_guidance
+                  when:
+                    stageStatus: Failure
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: alpine:3.20
+                    shell: Sh
+                    command: |-
+                      echo "Automated diagnostic iteration is bounded to <+pipeline.variables.max_diagnostic_iterations> attempts."
+                      echo "Check failing step logs with correlation id <+pipeline.executionId>."
+                      echo "Common fixes: missing Gradle wrapper, Spotless violations, coverage threshold failures, Flyway migration drift, or broken integration-test profile."
+              - step:
+                  type: Run
+                  name: Boot Jar
+                  identifier: boot_jar
+                  spec:
+                    connectorRef: account.dockerhub
+                    image: eclipse-temurin:<+pipeline.variables.java_version>-jdk
+                    shell: Sh
+                    command: ./gradlew --no-daemon bootJar
+              - step:
+                  type: BuildAndPushDockerRegistry
+                  name: Build And Push Image
+                  identifier: build_and_push_image
+                  when:
+                    stageStatus: Success
+                    condition: <+codebase.branch> == "main" || <+codebase.tag> != null
+                  spec:
+                    connectorRef: account.dockerhub
+                    repo: <+pipeline.variables.image_name>
+                    tags:
+                      - <+codebase.shortCommitSha>
+                      - <+pipeline.sequenceId>
+                      - workflow-<+pipeline.variables.workflow_version>
+    - stage:
+        name: Human Approval
+        identifier: human_approval
+        type: Approval
+        when:
+          pipelineStatus: Success
+          condition: <+codebase.branch> == "main" || <+codebase.tag> != null
+        spec:
+          execution:
+            steps:
+              - step:
+                  name: Final Engineering Approval
+                  identifier: final_engineering_approval
+                  type: HarnessApproval
+                  timeout: 1d
+                  spec:
+                    approvalMessage: |-
+                      Review Gradle test results, Spotless, JaCoCo, SonarQube, workflow diagnostics, correlation id <+pipeline.executionId>, and image <+pipeline.variables.image_name>:<+codebase.shortCommitSha> before approving.
+                    includePipelineExecutionHistory: true
+                    approvers:
+                      userGroups:
+                        - engineering-managers
+                      minimumCount: 1
+                      disallowPipelineExecutor: false
+                    approverInputs: []
+    - stage:
+        name: Deploy Dev
+        identifier: deploy_dev
+        type: Deployment
+        when:
+          pipelineStatus: Success
+          condition: <+codebase.branch> == "main"
+        spec:
+          deploymentType: Kubernetes
+          service:
+            serviceRef: <+pipeline.variables.service_name>
+          environment:
+            environmentRef: dev
+            deployToAll: false
+            infrastructureDefinitions:
+              - identifier: dev_k8s
+          execution:
+            steps:
+              - step:
+                  type: K8sRollingDeploy
+                  name: Rolling Deploy
+                  identifier: rolling_deploy
+                  timeout: 10m
+                  spec:
+                    skipDryRun: false
+            rollbackSteps:
+              - step:
+                  type: K8sRollingRollback
+                  name: Rolling Rollback
+                  identifier: rolling_rollback
+                  timeout: 10m
+                  spec: {}
+        failureStrategies:
+          - onFailure:
+              errors:
+                - AllErrors
+              action:
+                type: StageRollback
