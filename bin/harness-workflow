@@ -1,0 +1,120 @@
+#!/usr/bin/env sh
+set -eu
+
+ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+VERSION="$(cat "$ROOT_DIR/VERSION")"
+COMMAND="${1:-help}"
+
+usage() {
+  cat <<USAGE
+harness-workflow $VERSION
+
+Usage:
+  harness-workflow version
+  harness-workflow render --service-name NAME --output FILE
+  harness-workflow validate
+  harness-workflow package --output FILE
+
+Commands:
+  version   Print toolkit version.
+  render    Copy the Harness pipeline template for a consuming repository.
+  validate  Validate toolkit files that can be checked locally.
+  package   Create a distributable tar.gz archive.
+USAGE
+}
+
+render() {
+  SERVICE_NAME=""
+  OUTPUT=".harness/pipeline.yaml"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --service-name)
+        SERVICE_NAME="${2:?missing service name}"
+        shift 2
+        ;;
+      --output)
+        OUTPUT="${2:?missing output path}"
+        shift 2
+        ;;
+      *)
+        echo "Unknown render argument: $1" >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [ -z "$SERVICE_NAME" ]; then
+    echo "--service-name is required" >&2
+    exit 2
+  fi
+
+  mkdir -p "$(dirname "$OUTPUT")"
+  sed \
+    -e "s/value: spring-boot-service/value: $SERVICE_NAME/" \
+    -e "s/platform\\/spring-boot-service/platform\\/$SERVICE_NAME/" \
+    "$ROOT_DIR/.harness/spring-boot-service-pipeline.yaml" > "$OUTPUT"
+
+  echo "Rendered Harness pipeline $VERSION to $OUTPUT"
+}
+
+validate() {
+  if command -v ruby >/dev/null 2>&1; then
+    ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0)); YAML.load_file(ARGV.fetch(1))' \
+      "$ROOT_DIR/.harness/spring-boot-service-pipeline.yaml" \
+      "$ROOT_DIR/workflow-manifest.yaml"
+  fi
+
+  test -x "$ROOT_DIR/bin/harness-workflow"
+  test -s "$ROOT_DIR/VERSION"
+  test -s "$ROOT_DIR/workflow-manifest.yaml"
+  echo "Toolkit validation passed"
+}
+
+package_toolkit() {
+  OUTPUT="dist/harness-workflow-toolkit-$VERSION.tar.gz"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --output)
+        OUTPUT="${2:?missing output path}"
+        shift 2
+        ;;
+      *)
+        echo "Unknown package argument: $1" >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  mkdir -p "$(dirname "$OUTPUT")"
+  tar -czf "$OUTPUT" \
+    -C "$ROOT_DIR" \
+    VERSION CHANGELOG.md README.md agents.MD workflow-manifest.yaml bin .harness docs
+  echo "Created $OUTPUT"
+}
+
+case "$COMMAND" in
+  version)
+    echo "$VERSION"
+    ;;
+  render)
+    shift
+    render "$@"
+    ;;
+  validate)
+    validate
+    ;;
+  package)
+    shift
+    package_toolkit "$@"
+    ;;
+  help|--help|-h)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $COMMAND" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
