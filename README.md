@@ -20,6 +20,7 @@ The workflow is designed for teams that want a practical baseline that can be re
 - `workflow-manifest.yaml` - machine-readable workflow metadata
 - `.harness/spring-boot-service-pipeline.yaml` - Harness pipeline template
 - `docs/harness-setup.md` - setup checklist for connectors, secrets, and repo expectations
+- `docs/installation-guide.md` - installing and using this toolkit from another project
 - `docs/spring-boot-service-contract.md` - application conventions expected by the pipeline
 - `docs/service-architecture-contract.md` - clean architecture and clean code guidance
 - `docs/observability-contract.md` - Micrometer, Prometheus, Brave tracing, and JSON logging contract
@@ -48,6 +49,8 @@ Other repositories can consume this project as a pinned version:
 ```
 
 For CI use, publish this repository as a release archive and unpack the `bin/`, `.harness/`, `docs/`, `VERSION`, and `workflow-manifest.yaml` files in the consuming repository. See `docs/release-and-versioning.md`.
+
+For step-by-step project installation, see `docs/installation-guide.md`.
 
 ## Fast Start
 
